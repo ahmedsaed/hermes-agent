@@ -26,6 +26,9 @@ ENV_OVERRIDES = (_enabled_flag, home_step(Platform.WHATSAPP, "WHATSAPP_HOME_CHAN
 AUTHZ = {
     "allowed_users_env": "WHATSAPP_ALLOWED_USERS",
     "allow_all_env": "WHATSAPP_ALLOW_ALL_USERS",
+    # Chat-scoped group grant: observe-unmentioned mode routes triggered group turns without a
+    # user id (shared group session); this admits them for the listed groups (Telegram parity).
+    "group_allowed_chats_env": "WHATSAPP_GROUP_ALLOWED_CHATS",
     "own_policy_env": ("WHATSAPP_DM_POLICY", "WHATSAPP_GROUP_POLICY"),
     "allowlist_suppresses_pairing": True,
 }
