@@ -106,8 +106,12 @@ def _receiving_home(src: Path, launch: Path) -> Path:
     return launch
 
 
-def rehome_inbound_media(event: MessageEvent) -> None:
+def rehome_inbound_media(event: MessageEvent, *, copy: bool = False) -> None:
     """Move adapter-cached attachments into the ACTIVE profile's ``cache/`` and repoint the event.
+
+    ``copy=True`` copies instead, leaving the adapter's file in place: for a caller that records the
+    attachment without consuming it (observe mode), since the adapter may still serve that file
+    later, e.g. WhatsApp's quoted-media cache when someone replies to the message.
 
     Adapters download and cache an attachment BEFORE the gateway routes the event to a profile, so
     on a multiplexed gateway the file lands under the launch home while the routed turn's sandbox
@@ -135,7 +139,7 @@ def rehome_inbound_media(event: MessageEvent) -> None:
             if not src.is_file():
                 raise FileNotFoundError(raw)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dest))
+            (shutil.copy2 if copy else shutil.move)(str(src), str(dest))
         except OSError:
             logger.warning("Could not move inbound attachment %s into the routed profile's cache", raw, exc_info=True)
             # Host consumers still need the bytes; only the annotation depends on terminal access.

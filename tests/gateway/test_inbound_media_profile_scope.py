@@ -117,3 +117,22 @@ def test_secondary_bot_s_own_turn_keeps_its_attachment(two_homes):
         rehome_inbound_media(event)
 
     assert event.media_urls == [img] and Path(img).is_file()
+
+
+def test_copy_leaves_the_adapter_s_file_for_later_replies(two_homes):
+    """Observe mode records an attachment without consuming it: the adapter may still serve the
+    original (WhatsApp's quoted-media cache, when someone replies to that message)."""
+    a, b = two_homes
+    c = a / "profiles" / "c"
+    (c / "config.yaml").parent.mkdir(parents=True, exist_ok=True)
+    (c / "config.yaml").write_text(yaml.safe_dump({"terminal": {"backend": "docker"}}), encoding="utf-8")
+    clip = _adapter_cached(c, "audio", "aud_quoted.ogg")
+    event = MessageEvent(text="", message_type=MessageType.VOICE, source=None,
+                         media_urls=[clip], media_types=["audio/ogg"])
+
+    with _profile_runtime_scope(b):
+        rehome_inbound_media(event, copy=True)
+
+    copied = b / "cache" / "audio" / "aud_quoted.ogg"
+    assert event.media_urls == [str(copied)] and copied.is_file()
+    assert Path(clip).is_file()  # still there for the adapter's own later use

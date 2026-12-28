@@ -448,3 +448,16 @@ class TestObservedRowsFollowProfileRoutes:
         adapter.gateway_runner = None
         entry = _observe_once(adapter, monkeypatch, _group_data("lunch later?"))
         assert entry["observed"] is True
+
+
+class TestObservedMediaIsCopiedNotMoved:
+    def test_observer_copies_so_a_reply_to_the_message_still_finds_the_file(self, monkeypatch):
+        """A reply to an observed voice note or photo resolves the bridge's quoted-media path,
+        the ORIGINAL file: observing must copy it into the routed profile's cache, never move it."""
+        import gateway.run_inbound_media as rim
+        calls = []
+        monkeypatch.setattr(rim, "rehome_inbound_media", lambda event, **kw: calls.append(kw))
+        adapter = _adapter_with_extra(OBSERVE_EXTRA)
+        _observe_once(adapter, monkeypatch, _group_data("look"), msg_type=MessageType.PHOTO,
+                      media=["/cache/images/p.jpg"])
+        assert calls == [{"copy": True}]
