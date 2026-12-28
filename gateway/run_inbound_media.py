@@ -97,6 +97,15 @@ def _destination(src: Path, launch: Path, active: Path) -> Path | None:
     return None
 
 
+def _receiving_home(src: Path, launch: Path) -> Path:
+    """The home whose cache holds *src*: a secondary profile's bot caches under its own
+    ``profiles/<name>/``, not the launch home, so a chat routed off that bot moves from there."""
+    profiles = launch / 'profiles'
+    if src.is_relative_to(profiles) and (parts := src.relative_to(profiles).parts):
+        return profiles / parts[0]
+    return launch
+
+
 def rehome_inbound_media(event: MessageEvent) -> None:
     """Move adapter-cached attachments into the ACTIVE profile's ``cache/`` and repoint the event.
 
@@ -110,14 +119,15 @@ def rehome_inbound_media(event: MessageEvent) -> None:
     if not event.media_urls:
         return
     active, launch = Path(get_hermes_home()), Path(get_routing_process_hermes_home())
-    same = hermes_home_key(active) == hermes_home_key(launch)
     failed = []
     rewritten = list(event.media_urls)
     for i, raw in enumerate(event.media_urls):
         if not raw:
             continue
         src = Path(raw)
-        dest = None if same else _destination(src, launch, active)
+        receiving = _receiving_home(src, launch)
+        same = hermes_home_key(active) == hermes_home_key(receiving)
+        dest = None if same else _destination(src, receiving, active)
         if not dest:
             _render_attachment(event, raw, raw)
             continue

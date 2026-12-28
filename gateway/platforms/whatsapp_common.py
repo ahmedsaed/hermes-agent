@@ -33,6 +33,13 @@ _TRUTHY = {"true", "1", "yes", "on"}
 # MessageType value -> how an observed (unaddressed) row names the media it carried.
 _OBSERVED_MEDIA_LABELS = {"voice": "voice note", "audio": "audio", "photo": "photo", "video": "video",
                           "document": "file", "sticker": "sticker"}
+# MessageType value -> cache kind for the observed-media note (``CachedMedia.kind``), and how a
+# later turn opens it: the same wording as Telegram's observe mode.
+_OBSERVED_CACHE_KINDS = {"photo": "image", "sticker": "image", "video": "video", "voice": "audio",
+                         "audio": "audio", "document": "document"}
+_OBSERVED_MEDIA_TOOL = {"image": "vision_analyze with this path as image_url",
+                        "video": "video_analyze with this path as video_url when that tool is available, "
+                                 "otherwise your file tools"}
 
 
 def _stash(pattern: str, text: str, tag: str) -> tuple[str, list[str]]:
@@ -354,21 +361,46 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             "- Treat only the current new message as a request explicitly directed at you, "
             "and use observed context only when the current message asks for it.")
 
-    async def _whatsapp_observed_media_text(self, event):
+    @staticmethod
+    def _whatsapp_observed_media_note(event) -> tuple[str, Optional[dict]]:
+        """Telegram's observed-media note for the event's cached file, and its ``observed_media``
+        metadata: observed context stays text-only (no image tokens replayed on every turn), so the
+        row names the file and how to open it when a later message asks. ``("", None)`` when the
+        event carries no cached file. Call it in the routed scope: the path is the sandbox's view."""
+        from gateway.platforms.base import CachedMedia
+        kind = _OBSERVED_CACHE_KINDS.get(getattr(event.message_type, "value", ""))
+        urls = list(event.media_urls or ())
+        index = next((i for i, p in enumerate(urls) if isinstance(p, str) and os.path.isabs(p)), None)
+        if not kind or index is None:
+            return "", None
+        types = list(event.media_types or ())
+        cached = CachedMedia(path=urls[index], media_type=types[index] if index < len(types) else "",
+                             kind=kind, display_name=os.path.basename(urls[index]))
+        how = _OBSERVED_MEDIA_TOOL.get(kind, "your file tools on this path")
+        note = cached.context_note(guidance=f" (not attached inline; to look at it use {how})")
+        return note, {"kind": kind, "name": cached.display_name, "length": len(note)}
+
+    async def _whatsapp_observed_media_text(self, event, note: str = ""):
         """The observed event with its media spelled out, so the row is never just a sender name:
-        a voice note becomes its transcript (configured STT, see ``observed_voice_transcripts``),
-        other media its kind plus any caption."""
+        a voice note leads with its transcript (configured STT, see ``observed_voice_transcripts``),
+        and a cached file ends with *note* (see ``_whatsapp_observed_media_note``); media that
+        could not be cached keeps a ``[kind]`` label."""
         kind = getattr(event.message_type, "value", "")
         if kind not in _OBSERVED_MEDIA_LABELS:
             return event
         caption = str(event.text or "").strip()
         label = _OBSERVED_MEDIA_LABELS[kind]
+        text = caption
         if kind in {"voice", "audio"}:
             from gateway.platforms.helpers import observed_voice_transcripts
             paths = [p for p in event.media_urls or () if isinstance(p, str) and os.path.isabs(p)]
-            if said := " ".join(await observed_voice_transcripts(paths, adapter=self, source=event.source)):
-                return dataclasses.replace(event, text=f"[{label}] {said}" + (f"\n{caption}" if caption else ""))
-        return dataclasses.replace(event, text=f"[{label}]" + (f" {caption}" if caption else ""))
+            said = " ".join(await observed_voice_transcripts(paths, adapter=self, source=event.source))
+            text = (f"[{label}] {said}" if said else f"[{label}]") + (f"\n{caption}" if caption else "")
+        elif not note:
+            text = f"[{label}]" + (f" {caption}" if caption else "")
+        if note:  # last, so ``observed_media.length`` measures it from the end of the row
+            text = f"{text}\n\n{note}" if text else note
+        return dataclasses.replace(event, text=text)
 
     async def _observe_unmentioned_group_message(self, data: dict[str, Any]) -> None:
         """Append skipped group chatter to the group's shared session without dispatching."""
@@ -379,15 +411,23 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             event = await self._build_message_event(data, _skip_policy_gate=True)  # ty: ignore[missing-attribute]
             if event is None:
                 return
-            event = await self._whatsapp_observed_media_text(event)
+            from gateway.platforms.helpers import routed_profile_scope
+            from gateway.run_inbound_media import rehome_inbound_media
+            # The routed profile (``profile_routes``) owns this chat: its cache keeps the file (moved
+            # from the receiving bot's, as for an addressed turn) and the note names its sandbox path.
+            async with routed_profile_scope(self, event.source):
+                rehome_inbound_media(event)
+                note, observed_media = self._whatsapp_observed_media_note(event)
+            event = await self._whatsapp_observed_media_text(event, note)
             entry = {
                 "role": "user", "content": self._whatsapp_group_observe_attributed_text(event),
                 "timestamp": datetime.now(tz=UTC), "observed": True}
+            if observed_media:
+                entry["display_metadata"] = {"observed_media": observed_media}
             if event.message_id:
                 entry["message_id"] = str(event.message_id)
-            from gateway.platforms.helpers import routed_profile_scope
             # The store resolves storage for the active scope: write in the profile the chat routes
-            # to (``profile_routes``), the one its turns read, never the receiving bot's own.
+            # to, the one its turns read, never the receiving bot's own.
             async with routed_profile_scope(self, event.source):
                 session_entry = store.get_or_create_session(self._whatsapp_group_observe_shared_source(event.source))
                 store.append_to_transcript(session_entry.session_id, entry)

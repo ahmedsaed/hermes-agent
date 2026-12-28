@@ -300,7 +300,10 @@ class TestObservedMedia:
         adapter = _adapter_with_extra(OBSERVE_EXTRA)
         entry = _observe_once(adapter, monkeypatch, _group_data("", mediaType="ptt"),
                               msg_type=MessageType.VOICE, media=["/cache/audio/a.ogg", "relative.ogg"])
-        assert entry["content"] == "[Tester|447468411310]\n[voice note] Let's move the release to Thursday."
+        head, note = entry["content"].split("\n\n", 1)
+        assert head == "[Tester|447468411310]\n[voice note] Let's move the release to Thursday."
+        assert note.startswith("[audio 'a.ogg' saved at: ") and "(not attached inline; " in note
+        assert entry["display_metadata"] == {"observed_media": {"kind": "audio", "name": "a.ogg", "length": len(note)}}
         assert seen == {"paths": ["/cache/audio/a.ogg"], "user": "447468411310"}  # absolute cached clips only
 
     def test_untranscribed_voice_note_still_says_what_it_was(self, monkeypatch):
@@ -313,13 +316,26 @@ class TestObservedMedia:
         adapter = _adapter_with_extra(OBSERVE_EXTRA)
         entry = _observe_once(adapter, monkeypatch, _group_data("", mediaType="ptt"),
                               msg_type=MessageType.VOICE, media=["/cache/audio/a.ogg"])
-        assert entry["content"] == "[Tester|447468411310]\n[voice note]"
+        head, note = entry["content"].split("\n\n", 1)
+        assert head == "[Tester|447468411310]\n[voice note]"
+        assert note.startswith("[audio 'a.ogg' saved at: ")
 
-    def test_photo_keeps_its_caption_with_a_label(self, monkeypatch):
+    def test_photo_keeps_its_caption_and_names_the_file_to_open_on_demand(self, monkeypatch):
         adapter = _adapter_with_extra(OBSERVE_EXTRA)
         entry = _observe_once(adapter, monkeypatch, _group_data("new home design"),
                               msg_type=MessageType.PHOTO, media=["/cache/images/p.jpg"])
+        head, note = entry["content"].split("\n\n", 1)
+        assert head == "[Tester|447468411310]\nnew home design"  # the sender's own caption
+        assert note.startswith("[image 'p.jpg' saved at: ")
+        assert note.endswith("(not attached inline; to look at it use vision_analyze with this path as image_url)")
+        media = entry["display_metadata"]["observed_media"]
+        assert media["kind"] == "image" and entry["content"][-media["length"]:] == note
+
+    def test_media_that_was_not_cached_keeps_a_label(self, monkeypatch):
+        adapter = _adapter_with_extra(OBSERVE_EXTRA)
+        entry = _observe_once(adapter, monkeypatch, _group_data("new home design"), msg_type=MessageType.PHOTO)
         assert entry["content"] == "[Tester|447468411310]\n[photo] new home design"
+        assert "display_metadata" not in entry
 
     def test_plain_text_is_unchanged(self, monkeypatch):
         adapter = _adapter_with_extra(OBSERVE_EXTRA)
@@ -424,7 +440,7 @@ class TestObservedRowsFollowProfileRoutes:
         adapter._session_store = FakeStore()
         adapter.gateway_runner = FakeRunner()
         asyncio.run(adapter._observe_unmentioned_group_message(_group_data("anyone tried the new nozzle?")))
-        assert entered == ["hobby"]
+        assert entered and set(entered) == {"hobby"}  # moving the file and writing the row
         assert written_in == [("session", "hobby", "hobby"), ("row", "hobby", True)]
 
     def test_without_a_runner_rows_are_written_as_before(self, monkeypatch):

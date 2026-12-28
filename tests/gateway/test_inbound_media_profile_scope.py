@@ -83,3 +83,37 @@ def test_cache_media_bytes_returns_host_path_and_translates_in_note(two_homes):
         cached = cache_media_bytes(b"%PDF-1.4 x", filename="report.pdf", mime_type="application/pdf")
         assert Path(cached.path).is_file() and Path(cached.path).parent == b / "cache" / "documents"
         assert cached.context_note().startswith("[document 'report.pdf' saved at: /root/.hermes/cache/documents/doc_")
+
+
+def test_routed_off_a_secondary_bot_rehomes_from_that_bot_s_cache(two_homes):
+    """A secondary profile's own bot (e.g. WhatsApp paired to profile C) caches under
+    ``profiles/c/cache``; a chat routed from it to B must move from there, not stay in C's cache."""
+    a, b = two_homes
+    c = a / "profiles" / "c"
+    (c / "config.yaml").parent.mkdir(parents=True, exist_ok=True)
+    (c / "config.yaml").write_text(yaml.safe_dump({"terminal": {"backend": "docker"}}), encoding="utf-8")
+    img = _adapter_cached(c, "images", "img_from_c.jpg")
+    event = MessageEvent(text="", message_type=MessageType.PHOTO, source=None,
+                         media_urls=[img], media_types=["image/jpeg"])
+
+    with _profile_runtime_scope(b):
+        rehome_inbound_media(event)
+
+    moved = b / "cache" / "images" / "img_from_c.jpg"
+    assert event.media_urls == [str(moved)] and moved.is_file()
+    assert not Path(img).exists()
+
+
+def test_secondary_bot_s_own_turn_keeps_its_attachment(two_homes):
+    a, _b = two_homes
+    c = a / "profiles" / "c"
+    (c / "config.yaml").parent.mkdir(parents=True, exist_ok=True)
+    (c / "config.yaml").write_text(yaml.safe_dump({"terminal": {"backend": "docker"}}), encoding="utf-8")
+    img = _adapter_cached(c, "images", "img_own.jpg")
+    event = MessageEvent(text="", message_type=MessageType.PHOTO, source=None,
+                         media_urls=[img], media_types=["image/jpeg"])
+
+    with _profile_runtime_scope(c):
+        rehome_inbound_media(event)
+
+    assert event.media_urls == [img] and Path(img).is_file()
