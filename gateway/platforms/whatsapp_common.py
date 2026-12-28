@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -30,6 +30,9 @@ from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
 logger = logging.getLogger(__name__)
 
 _TRUTHY = {"true", "1", "yes", "on"}
+# MessageType value -> how an observed (unaddressed) row names the media it carried.
+_OBSERVED_MEDIA_LABELS = {"voice": "voice note", "audio": "audio", "photo": "photo", "video": "video",
+                          "document": "file", "sticker": "sticker"}
 
 
 def _stash(pattern: str, text: str, tag: str) -> tuple[str, list[str]]:
@@ -280,7 +283,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
 
     def _whatsapp_observe_unmentioned_group_messages(self) -> bool:
         """``extra.observe_unmentioned_group_messages`` else WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES (default false)."""
-        configured = (self.config.extra or {}).get("observe_unmentioned_group_messages")
+        configured = (self.config.extra or {}).get("observe_unmentioned_group_messages")  # ty: ignore[missing-attribute]
         if configured is None:
             configured = _get_wsecret("WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES", default="false") or "false"
         if isinstance(configured, str):
@@ -292,7 +295,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         else WHATSAPP_OBSERVE_ALLOWED_CHATS. Empty = observe nothing (explicit allowlist required,
         mirroring Telegram's ``observe_allowed_chats`` gate)."""
         return self._coerce_allow_list(
-            _extra_or_wsecret(self.config.extra, "observe_allowed_chats", "WHATSAPP_OBSERVE_ALLOWED_CHATS"))
+            _extra_or_wsecret(self.config.extra, "observe_allowed_chats", "WHATSAPP_OBSERVE_ALLOWED_CHATS"))  # ty: ignore[missing-attribute]
 
     def _whatsapp_observe_scope_active(self, chat_id: str) -> bool:
         """Single effective observe scope used by BOTH collection and attribution (F-002): feature
@@ -308,7 +311,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         allowed = self._whatsapp_observe_allowed_chats()
         return bool(allowed) and chat_id in allowed
 
-    def _whatsapp_should_observe_unmentioned_group_message(self, data: Dict[str, Any]) -> bool:
+    def _whatsapp_should_observe_unmentioned_group_message(self, data: dict[str, Any]) -> bool:
         """True when a group message skipped by the trigger gate should be stored as observed context."""
         if not data.get("isGroup", False) or data.get("fromMe"):
             return False
@@ -335,8 +338,13 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
 
     @staticmethod
     def _whatsapp_group_observe_attributed_text(event) -> str:
+        """``[Name|id]`` for an observed row. The display name is member-controlled, so it is made
+        tag-safe as the gateway's own sender label is: it can't close the tag early or forge a
+        context header."""
+        from gateway.platforms.helpers import tag_safe_display_name
         user_id = event.source.user_id or "unknown"
-        return f"[{event.source.user_name or user_id}|{user_id}]\n{event.text or ''}"
+        name = tag_safe_display_name(event.source.user_name) if event.source.user_name else user_id
+        return f"[{name}|{user_id}]\n{event.text or ''}"
 
     def _whatsapp_group_observe_channel_prompt(self) -> str:
         return (
@@ -346,19 +354,36 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             "- Treat only the current new message as a request explicitly directed at you, "
             "and use observed context only when the current message asks for it.")
 
-    async def _observe_unmentioned_group_message(self, data: Dict[str, Any]) -> None:
+    async def _whatsapp_observed_media_text(self, event):
+        """The observed event with its media spelled out, so the row is never just a sender name:
+        a voice note becomes its transcript (configured STT, see ``observed_voice_transcripts``),
+        other media its kind plus any caption."""
+        kind = getattr(event.message_type, "value", "")
+        if kind not in _OBSERVED_MEDIA_LABELS:
+            return event
+        caption = str(event.text or "").strip()
+        label = _OBSERVED_MEDIA_LABELS[kind]
+        if kind in {"voice", "audio"}:
+            from gateway.platforms.helpers import observed_voice_transcripts
+            paths = [p for p in event.media_urls or () if isinstance(p, str) and os.path.isabs(p)]
+            if said := " ".join(await observed_voice_transcripts(paths, adapter=self, source=event.source)):
+                return dataclasses.replace(event, text=f"[{label}] {said}" + (f"\n{caption}" if caption else ""))
+        return dataclasses.replace(event, text=f"[{label}]" + (f" {caption}" if caption else ""))
+
+    async def _observe_unmentioned_group_message(self, data: dict[str, Any]) -> None:
         """Append skipped group chatter to the group's shared session without dispatching."""
         store = getattr(self, "_session_store", None)
         if not store:
             return
         try:
-            event = await self._build_message_event(data, _skip_policy_gate=True)
+            event = await self._build_message_event(data, _skip_policy_gate=True)  # ty: ignore[missing-attribute]
             if event is None:
                 return
+            event = await self._whatsapp_observed_media_text(event)
             session_entry = store.get_or_create_session(self._whatsapp_group_observe_shared_source(event.source))
             entry = {
                 "role": "user", "content": self._whatsapp_group_observe_attributed_text(event),
-                "timestamp": datetime.now(tz=timezone.utc), "observed": True}
+                "timestamp": datetime.now(tz=UTC), "observed": True}
             if event.message_id:
                 entry["message_id"] = str(event.message_id)
             store.append_to_transcript(session_entry.session_id, entry)
@@ -366,8 +391,8 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
                 "[%s] WhatsApp group message observed (no bot trigger): chat=%s from=%s",
                 getattr(self, "name", "whatsapp"), data.get("chatId") or "unknown",
                 event.source.user_id or "unknown")
-        except Exception as exc:
-            logger.warning("[%s] Failed to observe WhatsApp group message: %s", getattr(self, "name", "whatsapp"), exc)
+        except Exception as exc:  # health: allow BLE001 -- observing is best-effort; the poll loop must keep reading
+            logger.warning("[%s] Failed to observe WhatsApp group message: %s", getattr(self, "name", "whatsapp"), exc, exc_info=True)
 
     def _apply_whatsapp_group_observe_attribution(self, event):
         """Align triggered group turns with observed-history attribution (adds the channel prompt).
@@ -385,14 +410,11 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             return event
         observe_prompt = self._whatsapp_group_observe_channel_prompt()
         channel_prompt = f"{event.channel_prompt}\n\n{observe_prompt}" if event.channel_prompt else observe_prompt
+        # The source keeps user_id (sender checks still identify the sender) and routes to the shared
+        # session (F-003). The text is left alone: in a shared session the gateway already labels the
+        # sender (``label_shared_sender``), so a second tag here would name them twice.
         shared_source = dataclasses.replace(event.source, shared_session=True)
-        if str(getattr(event, "text", "") or "").strip().startswith("/"):
-            # Commands keep the original source (user_id) so sender checks identify the sender,
-            # but route to the shared session (F-003).
-            return dataclasses.replace(event, source=shared_source, channel_prompt=channel_prompt)
-        return dataclasses.replace(
-            event, text=self._whatsapp_group_observe_attributed_text(event),
-            source=shared_source, channel_prompt=channel_prompt)
+        return dataclasses.replace(event, source=shared_source, channel_prompt=channel_prompt)
 
     # ------------------------------------------------------------------ formatting
     def format_message(self, content: str) -> str:
