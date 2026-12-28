@@ -380,17 +380,21 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             if event is None:
                 return
             event = await self._whatsapp_observed_media_text(event)
-            session_entry = store.get_or_create_session(self._whatsapp_group_observe_shared_source(event.source))
             entry = {
                 "role": "user", "content": self._whatsapp_group_observe_attributed_text(event),
                 "timestamp": datetime.now(tz=UTC), "observed": True}
             if event.message_id:
                 entry["message_id"] = str(event.message_id)
-            store.append_to_transcript(session_entry.session_id, entry)
+            from gateway.platforms.helpers import routed_profile_scope
+            # The store resolves storage for the active scope: write in the profile the chat routes
+            # to (``profile_routes``), the one its turns read, never the receiving bot's own.
+            async with routed_profile_scope(self, event.source):
+                session_entry = store.get_or_create_session(self._whatsapp_group_observe_shared_source(event.source))
+                store.append_to_transcript(session_entry.session_id, entry)
             logger.info(
-                "[%s] WhatsApp group message observed (no bot trigger): chat=%s from=%s",
+                "[%s] WhatsApp group message observed (no bot trigger): chat=%s from=%s profile=%s",
                 getattr(self, "name", "whatsapp"), data.get("chatId") or "unknown",
-                event.source.user_id or "unknown")
+                event.source.user_id or "unknown", getattr(event.source, "profile", None) or "default")
         except Exception as exc:  # health: allow BLE001 -- observing is best-effort; the poll loop must keep reading
             logger.warning("[%s] Failed to observe WhatsApp group message: %s", getattr(self, "name", "whatsapp"), exc, exc_info=True)
 

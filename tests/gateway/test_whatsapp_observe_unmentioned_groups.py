@@ -376,3 +376,59 @@ class TestObservedVoiceTranscripts:
     def test_failed_or_empty_clip_is_skipped(self, monkeypatch):
         out, _calls = self._run(monkeypatch, results={"/a.ogg": RuntimeError("boom"), "/b.ogg": ("  ", "")})
         assert out == []
+
+
+class TestObservedRowsFollowProfileRoutes:
+    """A chat routed to another profile (``profile_routes``) on a shared bot: observed rows are
+    written in that profile's scope, the one its turns read, never the receiving bot's."""
+
+    def test_rows_are_written_inside_the_routed_profile_scope(self, monkeypatch):
+        import contextlib
+        import contextvars
+
+        active = contextvars.ContextVar("active_profile", default="receiving-bot")
+        entered, written_in = [], []
+
+        class FakeRunner:
+            def _async_profile_scope_for_source(self, source):
+                @contextlib.asynccontextmanager
+                async def scope():
+                    token = active.set(source.profile)
+                    entered.append(source.profile)
+                    try:
+                        yield
+                    finally:
+                        active.reset(token)
+                return scope()
+
+        class FakeEntry:
+            session_id = "sess_1"
+
+        class FakeStore:
+            def get_or_create_session(self, source):
+                written_in.append(("session", active.get(), source.profile))
+                return FakeEntry()
+
+            def append_to_transcript(self, _session_id, entry):
+                written_in.append(("row", active.get(), entry["observed"]))
+
+        async def fake_build(data, *, _skip_policy_gate=False):
+            source = SessionSource(platform=Platform.WHATSAPP, chat_id=data["chatId"], chat_name="G",
+                                   chat_type="group", user_id=data["senderId"], user_name="Tester",
+                                   profile="hobby")  # build_source stamps the routed profile
+            return MessageEvent(text=data["body"], message_type=MessageType.TEXT, source=source,
+                                raw_message=data, message_id=data.get("messageId"))
+
+        adapter = _adapter_with_extra(OBSERVE_EXTRA)
+        monkeypatch.setattr(type(adapter), "_build_message_event", staticmethod(fake_build))
+        adapter._session_store = FakeStore()
+        adapter.gateway_runner = FakeRunner()
+        asyncio.run(adapter._observe_unmentioned_group_message(_group_data("anyone tried the new nozzle?")))
+        assert entered == ["hobby"]
+        assert written_in == [("session", "hobby", "hobby"), ("row", "hobby", True)]
+
+    def test_without_a_runner_rows_are_written_as_before(self, monkeypatch):
+        adapter = _adapter_with_extra(OBSERVE_EXTRA)
+        adapter.gateway_runner = None
+        entry = _observe_once(adapter, monkeypatch, _group_data("lunch later?"))
+        assert entry["observed"] is True
