@@ -1615,7 +1615,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 await self._collect_bridge_media(data, msg_type))
             body = data.get("body", "")
             if data.get("isGroup"):
-                body = self._clean_bot_mention_text(body, data)
+                body = self._group_body_for_agent(body, data)
             if data.get("mediaType") in _THIRD_PARTY_TEXT_TYPES:
                 body = inert_references(body)
             if msg_type == MessageType.VOICE and cached_urls and str(body).strip().lower() == "[ptt received]":

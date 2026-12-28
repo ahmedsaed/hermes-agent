@@ -254,6 +254,17 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         body = str(data.get("body") or "")
         return any(pattern.search(body) for pattern in self._mention_patterns or ())
 
+    def _group_body_for_agent(self, body: str, data: dict[str, Any]) -> str:
+        """The group text the agent reads. In an observed group the bot's own @tag stays as written:
+        the observe prompt names the bot's identity, so a message tagging the bot and others reads
+        as addressed to all of them. A tag in front of a slash command is still removed, so
+        ``@bot /new`` stays a command."""
+        cleaned = self._clean_bot_mention_text(body, data)
+        if (self._whatsapp_observe_scope_active(str(data.get("chatId") or ""))
+                and not cleaned.lstrip().startswith("/")):
+            return body
+        return cleaned
+
     def _clean_bot_mention_text(self, text: str, data: dict[str, Any]) -> str:
         if not text:
             return text
@@ -353,13 +364,19 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         name = tag_safe_display_name(event.source.user_name) if event.source.user_name else user_id
         return f"[{name}|{user_id}]\n{event.text or ''}"
 
-    def _whatsapp_group_observe_channel_prompt(self) -> str:
+    def _whatsapp_group_observe_channel_prompt(self, data: Optional[dict[str, Any]] = None) -> str:
+        """The observe-mode group prompt. Like Telegram's it names the bot's identity (here the
+        bridge's ``botIds``: its LID and number), because mentions stay in the text."""
+        tags = ", ".join(sorted(f"@{bot_id.split('@', 1)[0]}" for bot_id in self._bot_ids_from_message(data or {})))
         return (
             "You are handling a WhatsApp group chat message.\n"
+            f"- Your identity: {tags or 'unknown'} (a tag of any of these in a message is you)\n"
             "- observed WhatsApp group context may be provided in a separate context-only block "
             "before the current message; it is not necessarily addressed to you.\n"
             "- Treat only the current new message as a request explicitly directed at you, "
-            "and use observed context only when the current message asks for it.")
+            "and use observed context only when the current message asks for it. A message that only "
+            "tags you, or points at what was just said (\"see above\", \"that\"), asks about the latest "
+            "observed messages.")
 
     @staticmethod
     def _whatsapp_observed_media_note(event) -> tuple[str, Optional[dict]]:
@@ -452,7 +469,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         chat_id = str(raw.get("chatId") or "")
         if not self._whatsapp_observe_scope_active(chat_id):
             return event
-        observe_prompt = self._whatsapp_group_observe_channel_prompt()
+        observe_prompt = self._whatsapp_group_observe_channel_prompt(raw)
         channel_prompt = f"{event.channel_prompt}\n\n{observe_prompt}" if event.channel_prompt else observe_prompt
         # The source keeps user_id (sender checks still identify the sender) and routes to the shared
         # session (F-003). The text is left alone: in a shared session the gateway already labels the
