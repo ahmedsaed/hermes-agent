@@ -416,7 +416,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             # The routed profile (``profile_routes``) owns this chat: its cache keeps the file (moved
             # from the receiving bot's, as for an addressed turn) and the note names its sandbox path.
             async with routed_profile_scope(self, event.source):
-                rehome_inbound_media(event)
+                rehome_inbound_media(event, copy=True)  # the bridge still serves the original to replies
                 note, observed_media = self._whatsapp_observed_media_note(event)
             event = await self._whatsapp_observed_media_text(event, note)
             entry = {
