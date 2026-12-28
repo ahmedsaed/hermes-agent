@@ -461,3 +461,31 @@ class TestObservedMediaIsCopiedNotMoved:
         _observe_once(adapter, monkeypatch, _group_data("look"), msg_type=MessageType.PHOTO,
                       media=["/cache/images/p.jpg"])
         assert calls == [{"copy": True}]
+
+
+class TestMentionsStayInObservedGroups:
+    """An observed group keeps the bot's own @tag in the text (several tags read as several
+    addressees), and the observe prompt names the bot's identity so the tag means "you"."""
+
+    BOT = {"botIds": ["31766265999483@lid", "201555000111@s.whatsapp.net"]}
+
+    def test_observed_group_keeps_the_bot_tag_next_to_others(self):
+        adapter = _adapter_with_extra(OBSERVE_EXTRA)
+        data = _group_data("@31766265999483 @45776516415716 who's slacking?", **self.BOT)
+        assert adapter._group_body_for_agent(data["body"], data) == "@31766265999483 @45776516415716 who's slacking?"
+
+    def test_a_command_behind_the_tag_still_reads_as_a_command(self):
+        adapter = _adapter_with_extra(OBSERVE_EXTRA)
+        data = _group_data("@31766265999483 /new", **self.BOT)
+        assert adapter._group_body_for_agent(data["body"], data) == "/new"
+
+    def test_unobserved_group_strips_the_tag_as_before(self):
+        adapter = _adapter_with_extra({"require_mention": True})
+        data = _group_data("@31766265999483 hello", **self.BOT)
+        assert adapter._group_body_for_agent(data["body"], data) == "hello"
+
+    def test_observe_prompt_names_the_bot_identity_and_bare_mentions(self):
+        adapter = _adapter_with_extra(OBSERVE_EXTRA)
+        prompt = adapter._whatsapp_group_observe_channel_prompt(self.BOT)
+        assert "- Your identity: @201555000111, @31766265999483 (a tag of any of these in a message is you)" in prompt
+        assert "only tags you" in prompt and "observed WhatsApp group context" in prompt
