@@ -267,6 +267,14 @@ class GatewayConfigLoadersMixin:
             logger.debug("Warning policy lookup failed for %s; keeping the notice", source.chat_id, exc_info=True)
             return False
 
+    def _with_silence_hint(self, channel_prompt: Optional[str], source: SessionSource) -> tuple[Optional[str], Any]:
+        """``(channel_prompt, source)`` for the turn, the prompt naming the exact silence marker where
+        ``allow_silence`` is on: the one form the reply filter keeps silent."""
+        if self._room_allow_silence(source) is not True:
+            return channel_prompt, source
+        from gateway.response_filters import SILENCE_MARKER_HINT
+        return (f"{channel_prompt}\n\n{SILENCE_MARKER_HINT}" if channel_prompt else SILENCE_MARKER_HINT), source
+
     def _room_allow_silence(self, source: SessionSource) -> Optional[bool]:
         """Resolve ``allow_silence`` in the serving profile, never the launch snapshot for a route.
 
