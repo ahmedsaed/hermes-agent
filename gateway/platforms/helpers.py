@@ -650,15 +650,20 @@ def voice_mention_gate_enabled(extra: Optional[dict]) -> bool:
     return is_truthy_value((extra or {}).get("voice_mention_patterns"), default=False)
 
 
-def _gate_stt_scope(adapter: Any, source: Any) -> Any:
-    """The routed profile's runtime scope for *source*, as the turn will enter it, so the gate's STT
-    reads that profile's ``stt`` config and secrets; a no-op outside a runner."""
+def routed_profile_scope(adapter: Any, source: Any) -> Any:
+    """The routed profile's runtime scope for *source*, as the turn will enter it (``async with``):
+    gate-time STT reads that profile's ``stt`` config and secrets, and observe mode writes its rows
+    to that profile's sessions, not the receiving bot's (a ``profile_routes`` chat on a shared bot).
+    A no-op outside a runner."""
     runner = getattr(adapter, "gateway_runner", None)
     enter = getattr(runner, "_async_profile_scope_for_source", None)
     if source is None or not callable(enter):
         return contextlib.nullcontext()
     adapter._canonicalize(source)
     return enter(source)
+
+
+_gate_stt_scope = routed_profile_scope
 
 
 async def authorization_ready(adapter: Any) -> bool:
