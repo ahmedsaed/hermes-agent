@@ -42,6 +42,11 @@ LIVE_GATEWAY_SILENT_MARKERS = frozenset({
     "[审核]", "审核",
 })
 
+# Told to the model where ``allow_silence`` lets a marker-only turn stay silent: without it the
+# model guesses the form (``<NO_REPLY>`` reached a group as text), since no prompt names it.
+SILENCE_MARKER_HINT = ("- If you have nothing to add, reply with exactly NO_REPLY and nothing else: it stays "
+                       "silent here. Anything else, including NO_REPLY in angle brackets, is sent.")
+
 # Bracketed markers drive the autonomous lane's prefix rule ("[SILENT] nothing
 # new this tick"). Derived from the set above so a new marker cannot be added to
 # one rule and forgotten in the other.

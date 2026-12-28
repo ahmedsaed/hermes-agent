@@ -335,3 +335,32 @@ def test_routed_lookup_agrees_with_the_gateway_loader(monkeypatch, tmp_path, raw
     runner.config = GatewayConfig()
 
     assert runner._room_allow_silence(source) is primary
+
+
+class TestSilenceMarkerHint:
+    """Where ``allow_silence`` is on, the turn's prompt names the exact marker the filter keeps silent:
+    no prompt named it, and a guessed ``<NO_REPLY>`` reached a group as text."""
+
+    def _hint(self, allow, prompt="room prompt"):
+        from gateway.run_config_loaders import GatewayConfigLoadersMixin
+
+        class FakeRunner:
+            def _room_allow_silence(self, _source):
+                return allow
+
+        return GatewayConfigLoadersMixin._with_silence_hint(FakeRunner(), prompt, "SRC")
+
+    def test_allowed_room_gets_the_exact_marker(self):
+        from gateway.response_filters import SILENCE_MARKER_HINT, is_intentional_silence_response
+        prompt, source = self._hint(True)
+        assert prompt == f"room prompt\n\n{SILENCE_MARKER_HINT}" and source == "SRC"
+        assert "exactly NO_REPLY" in SILENCE_MARKER_HINT
+        assert is_intentional_silence_response("NO_REPLY")  # the form the hint names stays silent
+
+    def test_no_prompt_becomes_just_the_hint(self):
+        from gateway.response_filters import SILENCE_MARKER_HINT
+        assert self._hint(True, prompt=None)[0] == SILENCE_MARKER_HINT
+
+    def test_unset_or_disallowed_room_is_unchanged(self):
+        assert self._hint(None) == ("room prompt", "SRC")
+        assert self._hint(False) == ("room prompt", "SRC")
