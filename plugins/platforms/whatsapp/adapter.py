@@ -1434,9 +1434,11 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 await self.handle_message(event)
 
     def _may_transcribe_at_gate(self, data: dict[str, Any]) -> bool:
-        """A group ``ptt`` the spoken-wake-word gate may transcribe (opt-in ``voice_mention_patterns``)."""
+        """A group ``ptt`` the spoken-wake-word gate (opt-in ``voice_mention_patterns``) or observe mode
+        may transcribe: either runs STT, so it runs off the poll loop."""
         return bool(data.get("isGroup") and str(data.get("mediaType") or "") == "ptt"
-                    and voice_mention_gate_enabled(self.config.extra))
+                    and (voice_mention_gate_enabled(self.config.extra)
+                         or self._whatsapp_should_observe_unmentioned_group_message(data)))
 
     # A desynced bridge is published through base's degraded-adapter contract, which the gateway's startup and
     # reconnect writers also read, so their "connected" stamp cannot overwrite it.

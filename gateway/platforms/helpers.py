@@ -699,6 +699,32 @@ def bypasses_chat_order(text: Any) -> bool:
     return cmd is not None and cmd.name in _ESCAPE_HATCHES
 
 
+async def observed_voice_transcripts(paths: list[str], *, adapter: Any = None, source: Any = None) -> list[str]:
+    """Transcripts of an observed (unaddressed) group voice note, in clip order, so observe mode keeps
+    what was said and not an empty row. Same rules as the spoken-mention gate: STT runs in the
+    profile *source* routes to, only when that profile enables it and only for a sender the turn
+    would admit; a clip that fails to transcribe is skipped. The clips stay cached (never deleted)."""
+    from gateway.run_inbound_transcription import stt_enabled_for_turn, transcribe_one_clip
+    transcripts: list[str] = []
+    try:
+        async with _gate_stt_scope(adapter, source):
+            from speech.transcription.transcriber import is_stt_enabled
+            if not (stt_enabled_for_turn(getattr(adapter, "gateway_runner", None))
+                    and await _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)):
+                return []
+            for path in paths:
+                try:
+                    text, _note = await transcribe_one_clip(path)
+                except Exception as exc:  # health: allow BLE001 -- an STT failure leaves the row text-only
+                    logger.warning("Observed voice note could not be transcribed %s: %s", path, exc)
+                    continue
+                if text and text.strip():
+                    transcripts.append(text.strip())
+    except Exception as exc:  # health: allow BLE001 -- an unroutable source is dropped by ingress anyway
+        logger.warning("Observed voice note could not enter the routed profile: %s", exc)
+    return transcripts
+
+
 async def spoken_mention_clips(paths: list[str], patterns, *, adapter: Any = None, source: Any = None,
                                keep: frozenset = frozenset()) -> list[str]:
     """Transcribe a group voice note that only a spoken wake word could admit and match ``patterns``
